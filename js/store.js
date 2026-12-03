@@ -132,6 +132,40 @@
       });
   }
 
+  /* Where money comes from. Kept separate from spending categories so income
+   * never pollutes the "where did it go" breakdown. */
+  var SRC = {
+    salary: { name: 'Salary', emoji: '\ud83d\udcbc', color: '#3fc4a6' },
+    business: { name: 'Business', emoji: '\ud83c\udfea', color: '#4f9cf9' },
+    freelance: { name: 'Freelance', emoji: '\ud83e\uddd1', color: '#b07bf5' },
+    investment: { name: 'Investment', emoji: '\ud83d\udcc8', color: '#7ed957' },
+    gift: { name: 'Gift', emoji: '\ud83c\udf81', color: '#ff7fa8' },
+    other: { name: 'Other', emoji: '\ud83e\udff7\ufe0f', color: '#8a94a8' }
+  };
+
+  function defaultIncomeSources() {
+    return ['salary', 'business', 'freelance', 'investment', 'gift', 'other']
+      .map(function (key, i) {
+        return {
+          id: key,
+          name: SRC[key].name,
+          emoji: SRC[key].emoji,
+          color: SRC[key].color,
+          order: i
+        };
+      });
+  }
+
+  /** Every tombstone bucket. Adding a kind here keeps deletes syncing. */
+  function emptyTombstones(raw) {
+    var src = (raw && typeof raw === 'object') ? raw : {};
+    var out = {};
+    ['expenses', 'categories', 'incomes', 'incomeSources'].forEach(function (kind) {
+      out[kind] = (src[kind] && typeof src[kind] === 'object') ? src[kind] : {};
+    });
+    return out;
+  }
+
   function defaultState() {
     return {
       version: SCHEMA_VERSION,
@@ -144,9 +178,11 @@
       },
       categories: defaultCategories(),
       expenses: [],
+      incomeSources: defaultIncomeSources(),
+      incomes: [],
       // Remote-delete markers: { kind: { id: isoTimestamp } }. Kept out of the
       // display arrays so a delete on one device is not resurrected by another.
-      tombstones: { expenses: {}, categories: {} },
+      tombstones: emptyTombstones(null),
       updatedAt: new Date().toISOString()
     };
   }
@@ -177,10 +213,7 @@
     // Preserve delete markers across load/save and import so a record deleted
     // on one device is not silently restored by another device's copy.
     if (raw.tombstones && typeof raw.tombstones === 'object') {
-      out.tombstones = {
-        expenses: (raw.tombstones.expenses && typeof raw.tombstones.expenses === 'object') ? raw.tombstones.expenses : {},
-        categories: (raw.tombstones.categories && typeof raw.tombstones.categories === 'object') ? raw.tombstones.categories : {}
-      };
+      out.tombstones = emptyTombstones(raw.tombstones);
     }
 
     // Categories: keep user's list; add the defaults only for a brand-new store.
@@ -207,6 +240,30 @@
     out.categories.forEach(function (c) { known[c.id] = true; });
     var fallbackId = out.categories[0].id;
 
+    // Income sources: same rules as categories. A store that predates income
+    // gets the defaults, which costs nothing because it has no income records.
+    if (Array.isArray(raw.incomeSources) && raw.incomeSources.length) {
+      var seenSrc = {};
+      out.incomeSources = raw.incomeSources.map(function (src, i) {
+        var id = String(src && src.id ? src.id : uid('src'));
+        while (seenSrc[id]) id = uid('src');
+        seenSrc[id] = true;
+        return {
+          id: id,
+          name: src && src.name ? String(src.name) : 'Source',
+          emoji: src && src.emoji ? String(src.emoji) : '🏷️',
+          color: src && src.color ? String(src.color) : PALETTE[i % PALETTE.length],
+          order: isFinite(src && src.order) ? src.order : i,
+          updatedAt: (src && src.updatedAt) || (raw.updatedAt || new Date().toISOString())
+        };
+      }).sort(function (a, b) { return a.order - b.order; });
+    } else {
+      out.incomeSources = base.incomeSources;
+    }
+    var knownSrc = {};
+    out.incomeSources.forEach(function (s) { knownSrc[s.id] = true; });
+    var fallbackSrcId = out.incomeSources[0].id;
+
     // Expenses: accept legacy field spellings (value/cat/desc/splits).
     var list = Array.isArray(raw.expenses) ? raw.expenses : (Array.isArray(raw.items) ? raw.items : []);
     out.expenses = list.map(function (e) {
@@ -218,16 +275,54 @@
       if (!known[catId]) catId = fallbackId;
       var months = parseInt(e && (e.months || (e.plan && e.plan.months)), 10);
       var created = (e && e.createdAt) || new Date().toISOString();
+      // Multi-category tags. An expense keeps a required primary categoryId so
+      // every existing total, filter and chart keeps working unchanged; the
+      // extra ids are additional labels it also belongs to.
+      var extras = e && (e.extraCategoryIds || e.tags || e.alsoCategories);
+      var extraIds = [];
+      if (Array.isArray(extras)) {
+        var seenExtra = {};
+        extras.forEach(function (x) {
+          var xid = String(x || '');
+          if (!xid || xid === catId || !known[xid] || seenExtra[xid]) return;
+          seenExtra[xid] = true;
+          extraIds.push(xid);
+        });
+      }
       return {
         id: e && e.id ? String(e.id) : uid('exp'),
         amount: round2(amount),
         categoryId: catId,
+        extraCategoryIds: extraIds,
         note: e && (e.note || e.desc || e.description) ? String(e.note || e.desc || e.description).slice(0, 80) : '',
         date: date,
         method: e && /^(cash|debit|credit)$/.test(e.method) ? e.method : 'cash',
         months: months >= 2 && months <= 60 ? months : 0,
         createdAt: created,
         // Per-record timestamp drives cross-device merge (latest write wins).
+        updatedAt: (e && e.updatedAt) || created
+      };
+    }).filter(Boolean);
+
+    // Income: accept the same legacy amount spellings as expenses. A record
+    // with an unusable date is kept and dated today rather than dropped.
+    var inList = Array.isArray(raw.incomes) ? raw.incomes : (Array.isArray(raw.credits) ? raw.credits : []);
+    out.incomes = inList.map(function (e) {
+      var amount = parseAmount(e && (e.amount != null ? e.amount : e.value));
+      if (!isFinite(amount) || amount <= 0) return null;
+      var date = String((e && (e.date || e.day)) || todayStr()).slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) date = todayStr();
+      var srcId = e && (e.sourceId || e.incomeSourceId || e.source || e.src);
+      if (!knownSrc[srcId]) srcId = fallbackSrcId;
+      var created = (e && e.createdAt) || new Date().toISOString();
+      return {
+        id: e && e.id ? String(e.id) : uid('inc'),
+        amount: round2(amount),
+        sourceId: srcId,
+        note: e && (e.note || e.desc || e.description) ? String(e.note || e.desc || e.description).slice(0, 80) : '',
+        date: date,
+        recurring: !!(e && e.recurring),
+        createdAt: created,
         updatedAt: (e && e.updatedAt) || created
       };
     }).filter(Boolean);
@@ -343,18 +438,28 @@
   /**
    * Delete a category. Expenses are never deleted: they are moved to the
    * fallback category (the first remaining one) so no money data disappears.
+   * Expenses that merely also carried this tag keep their own primary category
+   * and simply lose the extra label.
    */
   function deleteCategory(id) {
     load();
     if (state.categories.length <= 1) return { ok: false, reason: 'last' };
     var target = categoryById(id);
     state.categories = state.categories.filter(function (c) { return c.id !== id; });
-    state.tombstones = state.tombstones || { expenses: {}, categories: {} };
+    state.tombstones = emptyTombstones(state.tombstones);
     state.tombstones.categories[id] = new Date().toISOString();
     var fallback = state.categories[0].id;
     var moved = 0;
     state.expenses.forEach(function (e) {
       if (e.categoryId === id) { e.categoryId = fallback; moved++; }
+      if (Array.isArray(e.extraCategoryIds) && e.extraCategoryIds.length) {
+        // Drop the deleted id, and also the new primary: a record that was
+        // tagged with the fallback would otherwise hold its own primary as a
+        // tag, which normalise() strips on the next load.
+        e.extraCategoryIds = e.extraCategoryIds.filter(function (x) {
+          return x !== id && x !== e.categoryId;
+        });
+      }
     });
     save();
     return { ok: true, fallbackId: fallback, fallbackName: categoryById(fallback).name, moved: moved, name: target.name };
@@ -381,16 +486,41 @@
 
   /* ── expenses ──────────────────────────────────────────────── */
 
+  /** Clean a list of extra category ids: valid, unique, never the primary. */
+  function cleanExtras(list, primaryId) {
+    var knownIds = {};
+    load().categories.forEach(function (c) { knownIds[c.id] = true; });
+    var out = [];
+    (Array.isArray(list) ? list : []).forEach(function (x) {
+      var id = String(x || '');
+      if (!id || id === primaryId || !knownIds[id] || out.indexOf(id) > -1) return;
+      out.push(id);
+    });
+    return out;
+  }
+
+  /** Every category an expense belongs to, primary first. */
+  function categoriesOf(expense) {
+    if (!expense) return [];
+    var ids = [expense.categoryId];
+    if (Array.isArray(expense.extraCategoryIds)) {
+      expense.extraCategoryIds.forEach(function (x) { if (ids.indexOf(x) < 0) ids.push(x); });
+    }
+    return ids.filter(Boolean);
+  }
+
   function addExpense(data) {
     load();
     var amount = parseAmount(data.amount);
     if (!isFinite(amount) || amount <= 0) return null;
     var months = data.method === 'credit' ? parseInt(data.months, 10) : 0;
     if (!(months >= 2 && months <= 60)) months = 0;
+    var primary = categoryById(data.categoryId).id;
     var expense = {
       id: uid('exp'),
       amount: round2(amount),
-      categoryId: categoryById(data.categoryId).id,
+      categoryId: primary,
+      extraCategoryIds: cleanExtras(data.extraCategoryIds, primary),
       note: String(data.note || '').trim().slice(0, 80),
       date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : todayStr(),
       method: /^(cash|debit|credit)$/.test(data.method) ? data.method : 'cash',
@@ -411,6 +541,12 @@
     var amount = parseAmount(data.amount);
     if (isFinite(amount) && amount > 0) found.amount = round2(amount);
     if (data.categoryId != null) found.categoryId = categoryById(data.categoryId).id;
+    if (data.extraCategoryIds !== undefined) {
+      found.extraCategoryIds = cleanExtras(data.extraCategoryIds, found.categoryId);
+    } else if (Array.isArray(found.extraCategoryIds)) {
+      // The primary may have changed, so the new primary must leave the tags.
+      found.extraCategoryIds = cleanExtras(found.extraCategoryIds, found.categoryId);
+    }
     if (data.note != null) found.note = String(data.note).trim().slice(0, 80);
     if (/^\d{4}-\d{2}-\d{2}$/.test(data.date || '')) found.date = data.date;
     if (/^(cash|debit|credit)$/.test(data.method)) found.method = data.method;
@@ -427,11 +563,133 @@
     state.expenses = state.expenses.filter(function (e) { return e.id !== id; });
     // Leave a marker so another device's copy cannot resurrect this record.
     if (state.expenses.length < before) {
-      state.tombstones = state.tombstones || { expenses: {}, categories: {} };
+      state.tombstones = emptyTombstones(state.tombstones);
       state.tombstones.expenses[id] = new Date().toISOString();
     }
     save();
     return state.expenses.length < before;
+  }
+
+  /* ── income sources ────────────────────────────────────────── */
+
+  function incomeSources() {
+    return load().incomeSources.slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  }
+
+  function incomeSourceById(id) {
+    var list = load().incomeSources;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return list[0] || { id: 'other', name: 'Other', emoji: '🏷️', color: '#8a94a8' };
+  }
+
+  function addIncomeSource(data) {
+    load();
+    var src = {
+      id: uid('src'),
+      name: String(data.name || 'Source').slice(0, 24),
+      emoji: String(data.emoji || '🏷️').slice(0, 4),
+      color: data.color || PALETTE[state.incomeSources.length % PALETTE.length],
+      order: state.incomeSources.length,
+      updatedAt: new Date().toISOString()
+    };
+    state.incomeSources.push(src);
+    save();
+    return src;
+  }
+
+  function updateIncomeSource(id, data) {
+    load();
+    var src = null;
+    state.incomeSources.forEach(function (s) { if (s.id === id) src = s; });
+    if (!src) return null;
+    if (data.name != null) src.name = String(data.name).slice(0, 24);
+    if (data.emoji != null) src.emoji = String(data.emoji).slice(0, 4);
+    if (data.color != null) src.color = data.color;
+    src.updatedAt = new Date().toISOString();
+    save();
+    return src;
+  }
+
+  /**
+   * Delete an income source. Income records are never deleted: they move to
+   * the first remaining source, exactly like categories.
+   */
+  function deleteIncomeSource(id) {
+    load();
+    if (state.incomeSources.length <= 1) return { ok: false, reason: 'last' };
+    var target = incomeSourceById(id);
+    state.incomeSources = state.incomeSources.filter(function (s) { return s.id !== id; });
+    state.tombstones = emptyTombstones(state.tombstones);
+    state.tombstones.incomeSources[id] = new Date().toISOString();
+    var fallback = state.incomeSources[0].id;
+    var moved = 0;
+    state.incomes.forEach(function (r) {
+      if (r.sourceId === id) { r.sourceId = fallback; moved++; }
+    });
+    save();
+    return { ok: true, fallbackId: fallback, fallbackName: incomeSourceById(fallback).name, moved: moved, name: target.name };
+  }
+
+  /* ── income records ────────────────────────────────────────── */
+
+  function addIncome(data) {
+    load();
+    var amount = parseAmount(data.amount);
+    if (!isFinite(amount) || amount <= 0) return null;
+    var record = {
+      id: uid('inc'),
+      amount: round2(amount),
+      sourceId: incomeSourceById(data.sourceId).id,
+      note: String(data.note || '').trim().slice(0, 80),
+      date: /^\d{4}-\d{2}-\d{2}$/.test(data.date || '') ? data.date : todayStr(),
+      recurring: !!data.recurring,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString()
+    };
+    state.incomes.push(record);
+    save();
+    return record;
+  }
+
+  function updateIncome(id, data) {
+    load();
+    var found = null;
+    state.incomes.forEach(function (r) { if (r.id === id) found = r; });
+    if (!found) return null;
+    var amount = parseAmount(data.amount);
+    if (isFinite(amount) && amount > 0) found.amount = round2(amount);
+    if (data.sourceId != null) found.sourceId = incomeSourceById(data.sourceId).id;
+    if (data.note != null) found.note = String(data.note).trim().slice(0, 80);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(data.date || '')) found.date = data.date;
+    if (data.recurring !== undefined) found.recurring = !!data.recurring;
+    found.updatedAt = new Date().toISOString();
+    save();
+    return found;
+  }
+
+  function deleteIncome(id) {
+    load();
+    var before = state.incomes.length;
+    state.incomes = state.incomes.filter(function (r) { return r.id !== id; });
+    if (state.incomes.length < before) {
+      state.tombstones = emptyTombstones(state.tombstones);
+      state.tombstones.incomes[id] = new Date().toISOString();
+    }
+    save();
+    return state.incomes.length < before;
+  }
+
+  function incomeById(id) {
+    var list = load().incomes;
+    for (var i = 0; i < list.length; i++) if (list[i].id === id) return list[i];
+    return null;
+  }
+
+  function incomesSorted() {
+    return load().incomes.slice().sort(function (a, b) {
+      if (a.date === b.date) return String(b.createdAt).localeCompare(String(a.createdAt));
+      return a.date < b.date ? 1 : -1;
+    });
   }
 
   function expenseById(id) {
@@ -518,13 +776,29 @@
     return round2(total);
   }
 
+  /**
+   * Spending per category for one month.
+   *
+   * Money is owned by the expense's PRIMARY category only, so every total and
+   * chart still adds up to the month's real spend — tagging a bill as both
+   * "Household" and "Compulsory" must never make it count twice. The extra tags
+   * are reported separately in `tagged`, which the UI shows as "also tagged"
+   * so the overlap is visible without corrupting the sums.
+   */
   function monthSummary(ym) {
     var cats = {};
     categories().forEach(function (c) {
-      cats[c.id] = { category: c, total: 0, count: 0, paidNow: 0, installments: 0 };
+      cats[c.id] = { category: c, total: 0, count: 0, tagged: 0, tagCount: 0 };
     });
-    var total = 0, count = 0, installments = 0, cashTotal = 0, cardTotal = 0;
+    var total = 0, count = 0, installments = 0;
     var rows = [];
+
+    function bucket(id) {
+      if (!cats[id]) {
+        cats[id] = { category: categoryById(id), total: 0, count: 0, tagged: 0, tagCount: 0 };
+      }
+      return cats[id];
+    }
 
     expensesSorted().forEach(function (e) {
       var charge = chargedInMonth(e, ym);
@@ -532,18 +806,23 @@
       total += charge;
       count++;
       rows.push({ expense: e, charge: charge });
-      if (!cats[e.categoryId]) {
-        cats[e.categoryId] = { category: categoryById(e.categoryId), total: 0, count: 0, paidNow: 0, installments: 0 };
+      var own = bucket(e.categoryId);
+      own.total += charge;
+      own.count++;
+      if (e.months >= 2) installments += charge;
+      // Additional labels: counted separately, never added to `total`.
+      if (Array.isArray(e.extraCategoryIds)) {
+        e.extraCategoryIds.forEach(function (x) {
+          var b = bucket(x);
+          b.tagged += charge;
+          b.tagCount++;
+        });
       }
-      cats[e.categoryId].total += charge;
-      cats[e.categoryId].count++;
-      if (e.months >= 2) installments += charge; else cashTotal += charge;
-      if (e.method === 'credit') cardTotal += charge; else cashTotal += (e.months >= 2 ? 0 : 0);
     });
 
     var list = Object.keys(cats).map(function (k) { return cats[k]; })
-      .filter(function (r) { return r.total > 0; })
-      .sort(function (a, b) { return b.total - a.total; });
+      .filter(function (r) { return r.total > 0 || r.tagged > 0; })
+      .sort(function (a, b) { return (b.total + b.tagged) - (a.total + a.tagged); });
 
     return {
       month: ym,
@@ -552,8 +831,58 @@
       installmentPart: round2(installments),
       rows: rows,
       categories: list.map(function (r) {
-        return { category: r.category, total: round2(r.total), count: r.count, share: total ? r.total / total : 0 };
+        return {
+          category: r.category,
+          total: round2(r.total),
+          count: r.count,
+          tagged: round2(r.tagged),
+          tagCount: r.tagCount,
+          share: total ? r.total / total : 0
+        };
       })
+    };
+  }
+
+  /** Money received in one month. */
+  function monthIncomeTotal(ym) {
+    var total = 0;
+    load().incomes.forEach(function (r) {
+      if (monthOf(r.date) === ym) total += r.amount;
+    });
+    return round2(total);
+  }
+
+  /** Income for one month, grouped by source, biggest first. */
+  function incomeSummary(ym) {
+    var map = {};
+    var total = 0, count = 0, rows = [];
+
+    incomesSorted().forEach(function (r) {
+      if (monthOf(r.date) !== ym) return;
+      total += r.amount;
+      count++;
+      rows.push(r);
+      if (!map[r.sourceId]) map[r.sourceId] = { total: 0, count: 0 };
+      map[r.sourceId].total += r.amount;
+      map[r.sourceId].count++;
+    });
+
+    var sources = Object.keys(map).map(function (id) {
+      return { source: incomeSourceById(id), total: round2(map[id].total), count: map[id].count };
+    }).sort(function (a, b) { return b.total - a.total; });
+
+    sources.forEach(function (s) { s.share = total ? s.total / total : 0; });
+
+    var spent = monthTotal(ym);
+    return {
+      month: ym,
+      total: round2(total),
+      count: count,
+      rows: rows,
+      sources: sources,
+      spent: spent,
+      // Positive = money left over, negative = spent more than came in.
+      net: round2(total - spent)
     };
   }
 
@@ -563,7 +892,7 @@
     var out = [];
     for (var i = n - 1; i >= 0; i--) {
       var ym = addMonths(end, -i);
-      out.push({ month: ym, total: monthTotal(ym) });
+      out.push({ month: ym, total: monthTotal(ym), income: monthIncomeTotal(ym) });
     }
     return out;
   }
@@ -572,6 +901,7 @@
     var from = startMonth <= endMonth ? startMonth : endMonth;
     var to = startMonth <= endMonth ? endMonth : startMonth;
     var map = {};
+    var taggedMap = {};
     load().expenses.forEach(function (e) {
       var start = monthOf(e.date);
       var months = e.months >= 2 ? e.months : 1;
@@ -579,18 +909,32 @@
         var ym = addMonths(start, i);
         if (ym < from || ym > to) continue;
         var part = chargedInMonth(e, ym);
+        // Primary category owns the money (no double counting)...
         if (!map[e.categoryId]) map[e.categoryId] = 0;
         map[e.categoryId] += part;
+        // ...extra tags are tracked on the side.
+        if (Array.isArray(e.extraCategoryIds)) {
+          e.extraCategoryIds.forEach(function (x) {
+            if (!taggedMap[x]) taggedMap[x] = 0;
+            taggedMap[x] += part;
+          });
+        }
       }
     });
     var total = 0;
     var rows = Object.keys(map).map(function (id) {
       total += map[id];
-      return { category: categoryById(id), total: round2(map[id]) };
+      return { category: categoryById(id), total: round2(map[id]), tagged: round2(taggedMap[id] || 0) };
     }).filter(function (r) { return r.total > 0; })
       .sort(function (a, b) { return b.total - a.total; });
     rows.forEach(function (r) { r.share = total ? r.total / total : 0; });
-    return { total: round2(total), rows: rows };
+    // Tags-only categories (never a primary) are listed apart so the pie stays
+    // honest while the user can still see what else a bill was labelled as.
+    var tagsOnly = Object.keys(taggedMap).filter(function (id) { return !map[id]; })
+      .map(function (id) { return { category: categoryById(id), tagged: round2(taggedMap[id]) }; })
+      .filter(function (r) { return r.tagged > 0; })
+      .sort(function (a, b) { return b.tagged - a.tagged; });
+    return { total: round2(total), rows: rows, tagsOnly: tagsOnly };
   }
 
   /** Item/note breakdown for a month range — "what am I spending on?". */
@@ -662,6 +1006,8 @@
       settings: state.settings,
       categories: state.categories,
       expenses: state.expenses,
+      incomeSources: state.incomeSources,
+      incomes: state.incomes,
       tombstones: state.tombstones
     }, null, 2);
   }
@@ -676,8 +1022,12 @@
     try { parsed = JSON.parse(text); } catch (e) { return { ok: false, reason: 'That file is not valid JSON.' }; }
     var incoming = normalise(parsed);
     var incomingCount = incoming.expenses.length;
-    if (!incomingCount && !(Array.isArray(parsed.categories) && parsed.categories.length)) {
-      return { ok: false, reason: 'No expenses found in that file.' };
+    var incomingIncome = incoming.incomes.length;
+    var hasCategories = Array.isArray(parsed.categories) && parsed.categories.length > 0;
+    var hasIncomes = Array.isArray(parsed.incomes) && parsed.incomes.length > 0;
+    // A backup that only contains income is still a valid backup.
+    if (!incomingCount && !incomingIncome && !hasCategories) {
+      return { ok: false, reason: 'No expenses or income found in that file.' };
     }
     load();
     if (merge) {
@@ -687,10 +1037,17 @@
       incoming.expenses.forEach(function (e) {
         if (!ids[e.id]) { state.expenses.push(e); added++; }
       });
-      // Bring in categories the current store does not have yet.
+
+      var incIds = {};
+      state.incomes.forEach(function (r) { incIds[r.id] = true; });
+      var addedIncome = 0;
+      incoming.incomes.forEach(function (r) {
+        if (!incIds[r.id]) { state.incomes.push(r); addedIncome++; }
+      });
+
+      // Bring in categories/sources the current store does not have yet.
       var names = {};
       state.categories.forEach(function (c) { names[c.name.toLowerCase()] = true; });
-      var expIdMap = {};
       incoming.categories.forEach(function (c) {
         if (!names[c.name.toLowerCase()]) {
           c.id = uid('cat');
@@ -698,16 +1055,39 @@
           state.categories.push(c);
         }
       });
-      void expIdMap;
+
+      var srcNames = {};
+      state.incomeSources.forEach(function (s) { srcNames[s.name.toLowerCase()] = true; });
+      incoming.incomeSources.forEach(function (s) {
+        if (!srcNames[s.name.toLowerCase()]) {
+          s.id = uid('src');
+          s.order = state.incomeSources.length;
+          state.incomeSources.push(s);
+        }
+      });
+
+      // Imported income may point at a source that was just re-created under a
+      // new id; re-resolve by name so nothing ends up on the wrong source.
+      var byName = {};
+      state.incomeSources.forEach(function (s) { byName[s.name.toLowerCase()] = s.id; });
+      state.incomes.forEach(function (r) {
+        if (!state.incomeSources.some(function (s) { return s.id === r.sourceId; })) {
+          var fallback = incoming.incomeSources.filter(function (s) { return s.id === r.sourceId; })[0];
+          if (fallback && byName[fallback.name.toLowerCase()]) r.sourceId = byName[fallback.name.toLowerCase()];
+        }
+      });
+
       save();
-      return { ok: true, added: added, replaced: false };
+      return { ok: true, added: added, addedIncome: addedIncome, replaced: false };
     }
     state.settings = incoming.settings;
     state.categories = incoming.categories;
     state.expenses = incoming.expenses;
-    state.tombstones = incoming.tombstones || { expenses: {}, categories: {} };
+    state.incomeSources = incoming.incomeSources;
+    state.incomes = incoming.incomes;
+    state.tombstones = emptyTombstones(incoming.tombstones);
     save();
-    return { ok: true, added: incomingCount, replaced: true };
+    return { ok: true, added: incomingCount, addedIncome: incomingIncome, replaced: true };
   }
 
   /* ── cross-device merge (used by sync) ─────────────────────── */
@@ -720,8 +1100,8 @@
   /** Drop delete markers old enough that no device could still hold them. */
   function pruneTombstones(tombstones, days) {
     var cutoff = Date.now() - (days || 180) * 86400000;
-    var out = { expenses: {}, categories: {} };
-    ['expenses', 'categories'].forEach(function (kind) {
+    var out = emptyTombstones(null);
+    ['expenses', 'categories', 'incomes', 'incomeSources'].forEach(function (kind) {
       var src = (tombstones && tombstones[kind]) || {};
       Object.keys(src).forEach(function (id) {
         var t = Date.parse(src[id]);
@@ -754,6 +1134,14 @@
     return { record: alive, tombstone: null };
   }
 
+  /* The four collections sync identically; only the state keys differ. */
+  var SYNC_KINDS = [
+    { kind: 'expenses', stateKey: 'expenses' },
+    { kind: 'categories', stateKey: 'categories' },
+    { kind: 'incomes', stateKey: 'incomes' },
+    { kind: 'incomeSources', stateKey: 'incomeSources' }
+  ];
+
   /**
    * Merge a remote snapshot into the local store (timestamp-based, per record).
    * Returns counts plus the merged payload so the caller can write it back.
@@ -762,15 +1150,16 @@
     load();
     if (!remote || typeof remote !== 'object') return { changed: false, expenses: state.expenses.length };
 
-    var localTombs = state.tombstones || { expenses: {}, categories: {} };
+    var localTombs = emptyTombstones(state.tombstones);
     var remoteTombs = (remote.tombstones && typeof remote.tombstones === 'object') ? remote.tombstones : {};
 
-    var merged = { expenses: [], categories: [] };
-    var newTombs = { expenses: {}, categories: {} };
+    var merged = { expenses: [], categories: [], incomes: [], incomeSources: [] };
+    var newTombs = emptyTombstones(null);
     var changed = false;
 
-    ['expenses', 'categories'].forEach(function (kind) {
-      var localList = kind === 'expenses' ? state.expenses : state.categories;
+    SYNC_KINDS.forEach(function (def) {
+      var kind = def.kind;
+      var localList = Array.isArray(state[def.stateKey]) ? state[def.stateKey] : [];
       var remoteList = Array.isArray(remote[kind]) ? remote[kind] : [];
 
       var localMap = {};
@@ -801,7 +1190,7 @@
         }
       });
 
-      if (merged[kind].length !== (kind === 'expenses' ? state.expenses.length : state.categories.length)) changed = true;
+      if (merged[kind].length !== localList.length) changed = true;
     });
 
     // Categories must still exist for every expense; fall back safely.
@@ -814,10 +1203,28 @@
     var fallback = merged.categories[0].id;
     merged.expenses.forEach(function (e) {
       if (!catIds[e.categoryId]) { e.categoryId = fallback; changed = true; }
+      if (Array.isArray(e.extraCategoryIds)) {
+        var kept = e.extraCategoryIds.filter(function (x) { return catIds[x] && x !== e.categoryId; });
+        if (kept.length !== e.extraCategoryIds.length) { e.extraCategoryIds = kept; changed = true; }
+      }
     });
 
     merged.categories.sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
     merged.categories.forEach(function (c, i) { c.order = i; });
+
+    // Same guarantee for income sources: no orphan records.
+    var srcIds = {};
+    merged.incomeSources.forEach(function (s) { srcIds[s.id] = true; });
+    if (!merged.incomeSources.length) {
+      merged.incomeSources = defaultIncomeSources();
+      merged.incomeSources.forEach(function (s) { srcIds[s.id] = true; });
+    }
+    var fallbackSrc = merged.incomeSources[0].id;
+    merged.incomes.forEach(function (r) {
+      if (!srcIds[r.sourceId]) { r.sourceId = fallbackSrc; changed = true; }
+    });
+    merged.incomeSources.sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+    merged.incomeSources.forEach(function (s, i) { s.order = i; });
 
     // Settings: newest snapshot wins as a whole block.
     var localStamp = String(state.updatedAt || '');
@@ -827,6 +1234,8 @@
 
     state.expenses = merged.expenses;
     state.categories = merged.categories;
+    state.incomes = merged.incomes;
+    state.incomeSources = merged.incomeSources;
     state.settings = Object.assign({}, defaultState().settings, settings);
     state.tombstones = pruneTombstones(newTombs);
     if (changed) withSilence(function () { save(); });
@@ -835,6 +1244,8 @@
       changed: changed,
       expenses: state.expenses.length,
       categories: state.categories.length,
+      incomes: state.incomes.length,
+      incomeSources: state.incomeSources.length,
       payload: payload()
     };
   }
@@ -845,8 +1256,10 @@
     return {
       expenses: state.expenses,
       categories: state.categories,
+      incomes: state.incomes,
+      incomeSources: state.incomeSources,
       settings: state.settings,
-      tombstones: state.tombstones || { expenses: {}, categories: {} },
+      tombstones: emptyTombstones(state.tombstones),
       updatedAt: state.updatedAt
     };
   }
@@ -858,16 +1271,20 @@
       settings: remote.settings,
       categories: remote.categories,
       expenses: remote.expenses,
+      incomeSources: remote.incomeSources,
+      incomes: remote.incomes,
       tombstones: remote.tombstones,
       updatedAt: remote.updatedAt
     });
     state.settings = incoming.settings;
     state.categories = incoming.categories;
     state.expenses = incoming.expenses;
+    state.incomeSources = incoming.incomeSources;
+    state.incomes = incoming.incomes;
     state.tombstones = incoming.tombstones;
     state.updatedAt = remote.updatedAt || new Date().toISOString();
     withSilence(function () { save(); });
-    return { expenses: state.expenses.length };
+    return { expenses: state.expenses.length, incomes: state.incomes.length };
   }
 
   function resetAll() {
@@ -882,6 +1299,8 @@
       expenses: state.expenses.length,
       categories: state.categories.length,
       plans: state.expenses.filter(function (e) { return e.months >= 2; }).length,
+      incomes: state.incomes.length,
+      incomeSources: state.incomeSources.length,
       storage: memoryOnly ? 'memory' : 'local'
     };
   }
@@ -898,9 +1317,17 @@
     // categories
     categories: categories, categoryById: categoryById, addCategory: addCategory,
     updateCategory: updateCategory, deleteCategory: deleteCategory, moveCategory: moveCategory,
+    categoriesOf: categoriesOf,
     // expenses
     expensesSorted: expensesSorted, expenseById: expenseById, addExpense: addExpense,
     updateExpense: updateExpense, deleteExpense: deleteExpense,
+    // income
+    incomeSources: incomeSources, incomeSourceById: incomeSourceById,
+    addIncomeSource: addIncomeSource, updateIncomeSource: updateIncomeSource,
+    deleteIncomeSource: deleteIncomeSource,
+    incomesSorted: incomesSorted, incomeById: incomeById, addIncome: addIncome,
+    updateIncome: updateIncome, deleteIncome: deleteIncome,
+    monthIncomeTotal: monthIncomeTotal, incomeSummary: incomeSummary,
     // installments & reports
     splitAmount: splitAmount, chargedInMonth: chargedInMonth, planStatus: planStatus,
     activeMonths: activeMonths, monthTotal: monthTotal, monthSummary: monthSummary,

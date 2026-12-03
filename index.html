@@ -135,8 +135,9 @@
       <p class="field-error" id="fAmountError" hidden>Please enter an amount greater than 0.</p>
 
       <fieldset class="fieldset">
-        <legend class="field__label">Category</legend>
-        <div class="chips" id="fCategoryChips" role="radiogroup" aria-label="Category"></div>
+        <legend class="field__label">Categories <span class="field__hint">(tap more than one if it fits)</span></legend>
+        <div class="chips" id="fCategoryChips" role="group" aria-label="Categories"></div>
+        <p class="field__hint" id="multiHint" hidden></p>
       </fieldset>
 
       <label class="field">
@@ -225,6 +226,85 @@
   <section class="sheet" id="sheet-plan" role="dialog" aria-modal="true" aria-labelledby="planTitle" hidden>
     <div class="sheet__grip" aria-hidden="true"></div>
     <div class="sheet__body" id="planBody"></div>
+  </section>
+
+  <!-- ── Income sheet ───────────────────────────────────────── -->
+  <section class="sheet" id="sheet-income" role="dialog" aria-modal="true" aria-labelledby="incomeTitle" hidden>
+    <div class="sheet__grip" aria-hidden="true"></div>
+    <form class="sheet__body" id="incomeForm" novalidate>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="incomeTitle">Add money in</h2>
+        <button type="button" class="icon-btn icon-btn--flat" data-close-sheet aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+
+      <div class="amount-field amount-field--in">
+        <span class="amount-field__cur" id="incomeCurrency">$</span>
+        <input id="iAmount" name="amount" type="text" inputmode="decimal" autocomplete="off" placeholder="0.00" aria-label="Amount received" required>
+      </div>
+      <p class="field-error" id="iAmountError" hidden>Please enter an amount greater than 0.</p>
+
+      <fieldset class="fieldset">
+        <legend class="field__label">Source</legend>
+        <div class="chips" id="iSourceChips" role="radiogroup" aria-label="Income source"></div>
+      </fieldset>
+
+      <label class="field">
+        <span class="field__label">Note <span class="field__hint">(optional)</span></span>
+        <input id="iNote" type="text" maxlength="80" autocomplete="off" placeholder="e.g. March salary" list="incomeNoteHistory">
+        <datalist id="incomeNoteHistory"></datalist>
+      </label>
+
+      <label class="field">
+        <span class="field__label">Date received</span>
+        <input id="iDate" type="date" required>
+      </label>
+
+      <label class="switch-row inset" for="iRecurring">
+        <span class="switch-row__text">
+          <strong>Repeats every month</strong>
+          <span class="field__hint">Marks it as regular income such as a salary</span>
+        </span>
+        <input type="checkbox" id="iRecurring" class="switch">
+      </label>
+
+      <div class="sheet__actions">
+        <button type="button" class="btn btn--danger-ghost" id="deleteIncomeBtn" hidden>Delete</button>
+        <button type="submit" class="btn btn--primary" id="saveIncomeBtn">Save</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- ── Income source sheet ────────────────────────────────── -->
+  <section class="sheet" id="sheet-source" role="dialog" aria-modal="true" aria-labelledby="sourceTitle" hidden>
+    <div class="sheet__grip" aria-hidden="true"></div>
+    <form class="sheet__body" id="sourceForm" novalidate>
+      <div class="sheet__head">
+        <h2 class="sheet__title" id="sourceTitle">New income source</h2>
+        <button type="button" class="icon-btn icon-btn--flat" data-close-sheet aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+        </button>
+      </div>
+      <label class="field">
+        <span class="field__label">Name</span>
+        <input id="sName" type="text" maxlength="24" autocomplete="off" placeholder="e.g. Salary, Rental, Pension" required>
+      </label>
+      <div class="field-row">
+        <label class="field">
+          <span class="field__label">Emoji</span>
+          <input id="sEmoji" type="text" maxlength="4" autocomplete="off" placeholder="💼" aria-label="Emoji">
+        </label>
+      </div>
+      <fieldset class="fieldset">
+        <legend class="field__label">Colour</legend>
+        <div class="swatches" id="sColors" role="radiogroup" aria-label="Colour"></div>
+      </fieldset>
+      <div class="sheet__actions">
+        <button type="button" class="btn btn--danger-ghost" id="deleteSourceBtn" hidden>Delete</button>
+        <button type="submit" class="btn btn--primary">Save source</button>
+      </div>
+    </form>
   </section>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

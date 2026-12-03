@@ -11,7 +11,8 @@
     view: 'home',
     month: S.currentMonth(),
     historyRange: 6,
-    form: { categoryId: null, method: 'cash', editingId: null },
+    form: { categoryId: null, extraCategoryIds: [], method: 'cash', editingId: null },
+    incomeForm: { sourceId: null, editingId: null },
     sheetOpen: null
   };
 
@@ -140,10 +141,11 @@
   function renderHome() {
     var ym = ui.month;
     var sum = S.monthSummary(ym);
+    var inc = S.incomeSummary(ym);
     var prev = S.monthSummary(S.addMonths(ym, -1));
     var settings = S.settings();
     var budget = Number(settings.totalBudget) > 0 ? Number(settings.totalBudget) : null;
-    var hasAny = S.get().expenses.length > 0;
+    var hasAny = S.get().expenses.length > 0 || S.get().incomes.length > 0;
 
     var deltaPct = null;
     if (prev.total > 0) deltaPct = ((sum.total - prev.total) / prev.total) * 100;
@@ -175,6 +177,47 @@
         esc(fmt(sum.installmentPart)) + '</div></div>' +
     '</div></div>';
 
+    /* money in vs money out */
+    if (inc.count > 0) {
+      var netGood = inc.net >= 0;
+      html += '<div class="card"><div class="card__title"><span>Money in</span>' +
+        '<span><button type="button" class="monthbar__jump" data-action="add-income">+ add</button></span></div>' +
+        '<div class="flow">' +
+          '<div class="flow__col"><div class="mini-stat__label">In</div>' +
+            '<div class="flow__val flow__val--good">' + esc(fmt(inc.total)) + '</div></div>' +
+          '<div class="flow__col"><div class="mini-stat__label">Out</div>' +
+            '<div class="flow__val">' + esc(fmt(inc.spent)) + '</div></div>' +
+          '<div class="flow__col"><div class="mini-stat__label">' + (netGood ? 'Left over' : 'Overspent') + '</div>' +
+            '<div class="flow__val ' + (netGood ? 'flow__val--good' : 'flow__val--bad') + '">' +
+            esc(fmt(Math.abs(inc.net))) + '</div></div>' +
+        '</div>' +
+        inc.sources.map(function (s) {
+          return '<div class="cat-row" style="padding:9px 0">' +
+            '<div class="cat-ico" style="width:32px;height:32px;flex:0 0 32px;font-size:15px;background:' + hexA(s.source.color, .16) + '">' + esc(s.source.emoji) + '</div>' +
+            '<div class="cat-main"><div class="cat-main__top">' +
+              '<span class="cat-main__name" style="font-size:13.5px">' + esc(s.source.name) + '</span>' +
+              '<span class="cat-main__value" style="font-size:13.5px">' + esc(fmt(s.total)) + '</span></div>' +
+              '<div class="cat-track"><div class="cat-track__fill" style="width:' + Math.max(4, s.share * 100).toFixed(1) + '%;background:' + s.source.color + '"></div></div>' +
+            '</div></div>';
+        }).join('') +
+        '<div class="income-list">' + inc.rows.slice(0, 4).map(function (r) {
+          var src = S.incomeSourceById(r.sourceId);
+          return '<button type="button" class="exp" data-action="edit-income" data-id="' + esc(r.id) + '">' +
+            '<span class="cat-ico" style="background:' + hexA(src.color, .16) + ';font-size:16px">' + esc(src.emoji) + '</span>' +
+            '<span class="exp__main">' +
+              '<span class="exp__title">' + esc(r.note || src.name) + '</span>' +
+              '<span class="exp__sub">' + esc(src.name) + ' · ' + esc(S.formatDate(r.date)) +
+                (r.recurring ? ' · monthly' : '') + '</span>' +
+            '</span>' +
+            '<span class="exp__right"><span class="exp__amount exp__amount--in">+' + esc(fmt(r.amount)) + '</span></span>' +
+          '</button>';
+        }).join('') + '</div>' +
+      '</div>';
+    } else {
+      html += '<button type="button" class="btn btn--ghost btn--block btn--sm" data-action="add-income">' +
+        '＋ Add money in <span style="color:var(--text-mute);font-weight:500">(salary, business…)</span></button>';
+    }
+
     /* overall budget */
     if (budget) {
       var pct = Math.min(100, (sum.total / budget) * 100);
@@ -196,19 +239,27 @@
       var rows = sum.categories.map(function (c) {
         var cat = c.category;
         var limit = Number(cat.budget) > 0 ? Number(cat.budget) : null;
-        var share = limit ? Math.min(100, (c.total / limit) * 100) : Math.max(4, c.share * 100);
+        // A category that is only ever an extra tag owns no money, so it has no
+        // share of the month and gets no bar — just an honest "counted under".
+        var hasOwn = c.total > 0;
+        var share = !hasOwn ? 0 : (limit ? Math.min(100, (c.total / limit) * 100) : Math.max(4, c.share * 100));
         var fill = limit && c.total > limit ? 'var(--bad)' : cat.color;
+        var sub = hasOwn
+          ? Math.round(c.share * 100) + '% of month' +
+            (limit ? ' · limit ' + esc(fmt(limit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })) : '') +
+            (c.count > 1 ? ' · ' + c.count + ' entries' : '') +
+            (c.tagCount ? ' · also tagged on ' + esc(fmt(c.tagged)) : '')
+          : 'also tagged on ' + esc(fmt(c.tagged)) + ' (counted in its own category)';
         return '<div class="cat-row">' +
           '<div class="cat-ico" style="background:' + hexA(cat.color, .16) + '">' + esc(cat.emoji) + '</div>' +
           '<div class="cat-main">' +
             '<div class="cat-main__top">' +
               '<span class="cat-main__name">' + esc(cat.name) + '</span>' +
-              '<span class="cat-main__value">' + esc(fmt(c.total)) + '</span>' +
+              '<span class="cat-main__value"' + (hasOwn ? '' : ' style="color:var(--text-mute)"') + '>' +
+                (hasOwn ? esc(fmt(c.total)) : '—') + '</span>' +
             '</div>' +
-            '<div class="cat-main__sub">' + Math.round(c.share * 100) + '% of month' +
-              (limit ? ' · limit ' + esc(fmt(limit, { minimumFractionDigits: 0, maximumFractionDigits: 0 })) : '') +
-              (c.count > 1 ? ' · ' + c.count + ' entries' : '') + '</div>' +
-            '<div class="cat-track"><div class="cat-track__fill" style="width:' + share.toFixed(1) + '%;background:' + fill + '"></div></div>' +
+            '<div class="cat-main__sub">' + sub + '</div>' +
+            (hasOwn ? '<div class="cat-track"><div class="cat-track__fill" style="width:' + share.toFixed(1) + '%;background:' + fill + '"></div></div>' : '') +
           '</div>' +
         '</div>';
       }).join('');
@@ -233,11 +284,13 @@
           var e = r.expense;
           var cat = S.categoryById(e.categoryId);
           var status = e.months >= 2 ? S.planStatus(e, ym) : null;
+          var alsoTags = (e.extraCategoryIds || []).map(function (id) { return S.categoryById(id).name; });
           return '<button type="button" class="exp" data-action="edit-expense" data-id="' + esc(e.id) + '">' +
             '<span class="cat-ico" style="background:' + hexA(cat.color, .16) + ';font-size:16px">' + esc(cat.emoji) + '</span>' +
             '<span class="exp__main">' +
               '<span class="exp__title">' + esc(e.note || cat.name) + '</span>' +
               '<span class="exp__sub">' + esc(cat.name) +
+                (alsoTags.length ? ' + ' + esc(alsoTags.join(', ')) : '') +
                 (e.method === 'credit' ? ' · card' : e.method === 'debit' ? ' · debit' : '') + '</span>' +
             '</span>' +
             '<span class="exp__right">' +
@@ -301,6 +354,7 @@
     var cat = S.categoryBreakdown(start, end);
     var items = S.noteBreakdown(start, end, 6);
     var total = series.reduce(function (s, m) { return s + m.total; }, 0);
+    var incomeTotal = series.reduce(function (s, m) { return s + (m.income || 0); }, 0);
     var active = series.filter(function (m) { return m.total > 0; });
     var avg = active.length ? total / active.length : 0;
     var peak = series.reduce(function (best, m) { return m.total > best.total ? m : best; }, series[0]);
@@ -320,7 +374,15 @@
         '<div><div class="mini-stat__label">Average / month</div><div class="mini-stat__value">' + esc(fmt(avg)) + '</div></div>' +
         '<div><div class="mini-stat__label">Highest month</div><div class="mini-stat__value">' + esc(fmt(peak.total)) +
           '<small style="font-weight:500;color:var(--text-dim);font-size:12px"> ' + esc(S.shortMonthName(peak.month)) + '</small></div></div>' +
-      '</div></div>';
+      '</div>' +
+      (incomeTotal > 0
+        ? '<div class="hero__split"><div><div class="mini-stat__label">Money in</div><div class="mini-stat__value" style="color:var(--good)">' +
+            esc(fmt(incomeTotal)) + '</div></div>' +
+          '<div><div class="mini-stat__label">' + (incomeTotal - total >= 0 ? 'Left over' : 'Overspent') + '</div>' +
+            '<div class="mini-stat__value" style="color:' + (incomeTotal - total >= 0 ? 'var(--good)' : 'var(--bad)') + '">' +
+            esc(fmt(Math.abs(incomeTotal - total))) + '</div></div></div>'
+        : '') +
+    '</div>';
 
     html += '<div class="card"><div class="card__title"><span>Month by month</span><span>' + esc(S.shortMonthName(start)) + ' – ' + esc(S.shortMonthName(end)) + '</span></div>' +
       '<div class="chart-wrap"><canvas id="trendChart" aria-label="Monthly spending chart" role="img"></canvas></div></div>';
@@ -629,12 +691,31 @@
       '<button type="button" class="btn btn--ghost btn--block btn--sm" style="margin-top:12px" data-action="new-category">Add category</button>' +
     '</div>';
 
+    /* income sources */
+    var sources = S.incomeSources();
+    var incomesAll = S.get().incomes;
+    html += '<div class="card"><div class="card__title"><span>Income sources</span>' +
+      '<span><button type="button" class="monthbar__jump" data-action="new-source">+ add</button></span></div>' +
+      sources.map(function (src) {
+        var srcTotal = 0;
+        incomesAll.forEach(function (r) { if (r.sourceId === src.id) srcTotal += r.amount; });
+        return '<button type="button" class="set-row" style="width:100%;background:none;border:0;border-bottom:1px solid var(--line-soft);text-align:left;cursor:pointer" ' +
+          'data-action="edit-source" data-id="' + esc(src.id) + '">' +
+          '<span class="cat-ico" style="width:34px;height:34px;flex:0 0 34px;font-size:16px;background:' + hexA(src.color, .16) + '">' + esc(src.emoji) + '</span>' +
+          '<span class="set-row__main"><span class="set-row__name" style="display:block">' + esc(src.name) + '</span>' +
+          '<span class="set-row__sub">' + esc(fmt(srcTotal)) + ' received all time</span></span>' +
+          '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" style="color:var(--text-mute);flex:0 0 16px" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg>' +
+        '</button>';
+      }).join('') +
+      '<button type="button" class="btn btn--ghost btn--block btn--sm" style="margin-top:12px" data-action="new-source">Add income source</button>' +
+    '</div>';
+
     /* sync (optional, free Firebase account) */
     html += syncCardHtml();
 
     /* data */
     html += '<div class="card"><div class="card__title"><span>Your data</span><span>' +
-      stats.expenses + ' expenses · ' + stats.plans + ' plans</span></div>' +
+      stats.expenses + ' expenses · ' + stats.incomes + ' in · ' + stats.plans + ' plans</span></div>' +
       '<p class="field__hint" style="margin:0 0 12px">' +
         (syncOn ? 'Backed up to your own Firebase account, and still cached in this browser so the app works offline.'
                 : 'Everything is stored in this browser only — no account, nothing uploaded. Back it up before changing phone or clearing browser data.') +
@@ -657,7 +738,7 @@
 
     html += '<div class="card"><div class="card__title"><span>Danger zone</span></div>' +
       '<button type="button" class="btn btn--danger-ghost btn--block" data-action="reset">Delete all data</button>' +
-      '<p class="field__hint" style="margin:10px 0 0">Removes every expense, plan and category from this browser. Download a backup first if you might need it.</p>' +
+      '<p class="field__hint" style="margin:10px 0 0">Removes every expense, installment plan, money-in entry, category and income source from this browser. Download a backup first if you might need it.</p>' +
     '</div>';
 
     html += '<p class="field__hint" style="text-align:center;margin:4px 0 8px">Household Budget · v1 · works offline</p>';
@@ -702,14 +783,71 @@
 
   /* ── EXPENSE SHEET ─────────────────────────────────────────── */
 
-  function buildCategoryChips(selected) {
+  /**
+   * Render the category chips as a MULTI-select group. An expense keeps one
+   * main category (the one that owns the money in every total and chart) and
+   * any number of extra labels. Tapping a chip toggles it; the main one is
+   * marked so it is never ambiguous which category the sums belong to.
+   */
+  function buildCategoryChips() {
     var box = $('#fCategoryChips');
+    if (!box) return;
+    var primary = ui.form.categoryId;
+    var extras = ui.form.extraCategoryIds || [];
     box.innerHTML = S.categories().map(function (c) {
-      return '<button type="button" class="chip" role="radio" aria-checked="' + (c.id === selected ? 'true' : 'false') + '" ' +
-        'data-cat="' + esc(c.id) + '" style="--chip-color:' + c.color + '">' +
+      var on = c.id === primary || extras.indexOf(c.id) > -1;
+      var isMain = c.id === primary;
+      return '<button type="button" class="chip' + (isMain ? ' chip--main' : '') + '" role="checkbox" ' +
+        'aria-checked="' + (on ? 'true' : 'false') + '" data-cat="' + esc(c.id) + '" style="--chip-color:' + c.color + '">' +
         '<span class="chip__dot" style="background:' + hexA(c.color, .22) + '" aria-hidden="true">' + esc(c.emoji) + '</span>' +
-        esc(c.name) + '</button>';
+        esc(c.name) +
+        (isMain && extras.length ? '<span class="chip__main" aria-hidden="true">main</span>' : '') +
+        '</button>';
     }).join('');
+    renderMultiHint();
+  }
+
+  /** Plain-language note about which selected category owns the money. */
+  function renderMultiHint() {
+    var el = $('#multiHint');
+    if (!el) return;
+    var extras = ui.form.extraCategoryIds || [];
+    if (!extras.length) { el.hidden = true; el.innerHTML = ''; return; }
+    var main = S.categoryById(ui.form.categoryId);
+    var names = extras.map(function (id) {
+      return '<button type="button" class="link-btn" data-promote="' + esc(id) + '">' +
+        esc(S.categoryById(id).name) + '</button>';
+    });
+    el.hidden = false;
+    el.innerHTML = 'Counted under <strong>' + esc(main.name) + '</strong> \u00b7 also tagged ' +
+      names.join(', ') + '. Tap a name to make it the main one.';
+  }
+
+  function toggleCategory(id) {
+    var primary = ui.form.categoryId;
+    var extras = (ui.form.extraCategoryIds || []).slice();
+
+    if (id === primary) {
+      // Tapping the main chip drops it — but something must stay selected, and
+      // the first extra simply takes over as main.
+      if (!extras.length) return;
+      ui.form.categoryId = extras.shift();
+      ui.form.extraCategoryIds = extras;
+      buildCategoryChips();
+      return;
+    }
+
+    var at = extras.indexOf(id);
+    if (at > -1) {
+      extras.splice(at, 1);
+      ui.form.extraCategoryIds = extras;
+    } else if (!primary) {
+      ui.form.categoryId = id;
+    } else {
+      extras.push(id);
+      ui.form.extraCategoryIds = extras;
+    }
+    buildCategoryChips();
   }
 
   function setFormMethod(method) {
@@ -764,7 +902,12 @@
 
     var catId = e ? e.categoryId : (ui.form.categoryId || S.categories()[0].id);
     ui.form.categoryId = catId;
-    buildCategoryChips(catId);
+    // Extra tags come from the record itself. A brand-new expense starts clean
+    // so a tag chosen last time is not silently attached to this one.
+    ui.form.extraCategoryIds = e && Array.isArray(e.extraCategoryIds)
+      ? e.extraCategoryIds.slice()
+      : [];
+    buildCategoryChips();
 
     setFormMethod(e ? e.method : 'cash');
     var months = e && e.months >= 2 ? e.months : 3;
@@ -803,9 +946,12 @@
       return;
     }
     var installOn = $('#fInstallToggle').checked && ui.form.method === 'credit';
+    var primary = ui.form.categoryId || S.categories()[0].id;
     var payload = {
       amount: amount,
-      categoryId: ui.form.categoryId || S.categories()[0].id,
+      categoryId: primary,
+      // Never let the main category also sit in the tag list.
+      extraCategoryIds: (ui.form.extraCategoryIds || []).filter(function (id) { return id !== primary; }),
       note: $('#fNote').value,
       date: $('#fDate').value || S.todayStr(),
       method: ui.form.method,
@@ -902,7 +1048,10 @@
 
     if (draft.categoryId) {
       ui.form.categoryId = draft.categoryId;
-      buildCategoryChips(draft.categoryId);
+      // Voice names one category, so any tags picked for a previous entry must
+      // not silently attach themselves to this spoken one.
+      ui.form.extraCategoryIds = [];
+      buildCategoryChips();
     }
 
     // setFormMethod resets the installment switch, so set the split afterwards.
@@ -1073,7 +1222,130 @@
     renderAll();
   }
 
-  /* ── sheet plumbing ────────────────────────────────────────── */
+  /* ── INCOME SHEET ──────────────────────────────────────────── */
+
+  function buildSourceChips(selected) {
+    var box = $('#iSourceChips');
+    if (!box) return;
+    box.innerHTML = S.incomeSources().map(function (s) {
+      return '<button type="button" class="chip" role="radio" aria-checked="' + (s.id === selected ? 'true' : 'false') + '" ' +
+        'data-src="' + esc(s.id) + '" style="--chip-color:' + s.color + '">' +
+        '<span class="chip__dot" style="background:' + hexA(s.color, .22) + '" aria-hidden="true">' + esc(s.emoji) + '</span>' +
+        esc(s.name) + '</button>';
+    }).join('');
+  }
+
+  function openIncomeSheet(income) {
+    var r = income || null;
+    ui.incomeForm.editingId = r ? r.id : null;
+    $('#incomeTitle').textContent = r ? 'Edit money in' : 'Add money in';
+    $('#saveIncomeBtn').textContent = r ? 'Save changes' : 'Save';
+    $('#deleteIncomeBtn').hidden = !r;
+
+    $('#iAmount').value = r ? r.amount.toFixed(2) : '';
+    $('#iNote').value = r ? r.note : '';
+    $('#iDate').value = r ? r.date : (ui.month === S.currentMonth() ? S.todayStr() : ui.month + '-01');
+    $('#iRecurring').checked = !!(r && r.recurring);
+    $('#incomeCurrency').textContent = symbol();
+    $('#iAmountError').hidden = true;
+
+    var srcId = r ? r.sourceId : (ui.incomeForm.sourceId || S.incomeSources()[0].id);
+    ui.incomeForm.sourceId = srcId;
+    buildSourceChips(srcId);
+
+    var seen = {};
+    var notes = [];
+    S.incomesSorted().forEach(function (x) {
+      var n = (x.note || '').trim();
+      if (n && !seen[n.toLowerCase()]) { seen[n.toLowerCase()] = true; notes.push(n); }
+    });
+    $('#incomeNoteHistory').innerHTML = notes.slice(0, 40).map(function (n) {
+      return '<option value="' + esc(n) + '"></option>';
+    }).join('');
+
+    openSheet('sheet-income');
+    setTimeout(function () { $('#iAmount').focus(); }, 120);
+  }
+
+  function submitIncome(ev) {
+    ev.preventDefault();
+    var amount = S.parseAmount($('#iAmount').value);
+    if (!isFinite(amount) || amount <= 0) {
+      $('#iAmountError').hidden = false;
+      $('#iAmount').focus();
+      return;
+    }
+    var payload = {
+      amount: amount,
+      sourceId: ui.incomeForm.sourceId || S.incomeSources()[0].id,
+      note: $('#iNote').value,
+      date: $('#iDate').value || S.todayStr(),
+      recurring: $('#iRecurring').checked
+    };
+
+    var saved;
+    if (ui.incomeForm.editingId) saved = S.updateIncome(ui.incomeForm.editingId, payload);
+    else saved = S.addIncome(payload);
+
+    if (!saved) { toast('Could not save that amount'); return; }
+
+    var wasEditing = !!ui.incomeForm.editingId;
+    ui.month = S.monthOf(saved.date);
+    closeSheet();
+    renderMonthLabel();
+    renderHome();
+    if (ui.view === 'history') renderHistory();
+    toast(wasEditing ? 'Money in updated' : 'Money in saved');
+    ui.incomeForm.editingId = null;
+  }
+
+  /* ── INCOME SOURCE SHEET ───────────────────────────────────── */
+
+  var srcEditingId = null;
+
+  function buildSourceSwatches(selected) {
+    var box = $('#sColors');
+    if (!box) return;
+    box.innerHTML = PALETTE.map(function (color) {
+      return '<button type="button" class="swatch" role="radio" aria-checked="' + (color === selected ? 'true' : 'false') + '" ' +
+        'data-scolor="' + color + '" style="background:' + color + '" aria-label="Colour ' + color + '"></button>';
+    }).join('');
+  }
+
+  function openSourceSheet(id) {
+    srcEditingId = id || null;
+    var existing = id ? S.incomeSources().filter(function (s) { return s.id === id; })[0] : null;
+    $('#sourceTitle').textContent = existing ? 'Edit income source' : 'New income source';
+    $('#sName').value = existing ? existing.name : '';
+    $('#sEmoji').value = existing ? existing.emoji : '';
+    $('#deleteSourceBtn').hidden = !existing;
+    buildSourceSwatches(existing ? existing.color : PALETTE[S.incomeSources().length % PALETTE.length]);
+    openSheet('sheet-source');
+    setTimeout(function () { $('#sName').focus(); }, 120);
+  }
+
+  function submitSource(ev) {
+    ev.preventDefault();
+    var name = $('#sName').value.trim();
+    if (!name) { toast('Give the source a name'); $('#sName').focus(); return; }
+    var picked = $('#sColors [aria-checked="true"]');
+    var color = picked ? picked.getAttribute('data-scolor') : PALETTE[0];
+    var data = {
+      name: name,
+      emoji: $('#sEmoji').value.trim() || '🏷️',
+      color: color
+    };
+    if (srcEditingId) {
+      S.updateIncomeSource(srcEditingId, data);
+      toast('Source updated');
+    } else {
+      S.addIncomeSource(data);
+      toast('Source added');
+    }
+    closeSheet();
+    renderAll();
+  }
+
 
   function openSheet(id) {
     closeSheet(true);
@@ -1081,6 +1353,8 @@
     $('#sheet-expense').hidden = id !== 'sheet-expense';
     $('#sheet-category').hidden = id !== 'sheet-category';
     $('#sheet-plan').hidden = id !== 'sheet-plan';
+    $('#sheet-income').hidden = id !== 'sheet-income';
+    $('#sheet-source').hidden = id !== 'sheet-source';
     $('.sheet-backdrop').hidden = false;
     document.body.style.overflow = 'hidden';
     var sheet = document.getElementById(id);
@@ -1101,9 +1375,14 @@
     $('#sheet-expense').hidden = true;
     $('#sheet-category').hidden = true;
     $('#sheet-plan').hidden = true;
+    $('#sheet-income').hidden = true;
+    $('#sheet-source').hidden = true;
     $('.sheet-backdrop').hidden = true;
     document.body.style.overflow = '';
-    if (!quiet) ui.form.editingId = null;
+    if (!quiet) {
+      ui.form.editingId = null;
+      ui.incomeForm.editingId = null;
+    }
   }
 
   /* ── events ────────────────────────────────────────────────── */
@@ -1142,6 +1421,27 @@
       if (target) {
         var action = target.getAttribute('data-action');
         if (action === 'add-expense') { openExpenseSheet(null); return; }
+        if (action === 'add-income') { openIncomeSheet(null); return; }
+        if (action === 'edit-income') {
+          ev.stopPropagation();
+          var incId = target.getAttribute('data-id');
+          closeSheet(true);
+          openIncomeSheet(S.incomeById(incId));
+          return;
+        }
+        if (action === 'delete-income') {
+          var dincId = target.getAttribute('data-id');
+          var inc = S.incomeById(dincId);
+          if (inc && window.confirm('Delete this money-in entry of ' + fmt(inc.amount) + '? This cannot be undone.')) {
+            S.deleteIncome(dincId);
+            closeSheet();
+            renderAll();
+            toast('Money in deleted');
+          }
+          return;
+        }
+        if (action === 'new-source') { openSourceSheet(null); return; }
+        if (action === 'edit-source') { openSourceSheet(target.getAttribute('data-id')); return; }
         if (action === 'edit-expense') {
           ev.stopPropagation();
           var id = target.getAttribute('data-id');
@@ -1259,7 +1559,7 @@
           return;
         }
         if (action === 'reset') {
-          if (window.confirm('Delete every expense, plan and category from this browser?\n\nThis cannot be undone. Download a backup first if unsure.')) {
+          if (window.confirm('Delete every expense, installment plan, money-in entry, category and income source from this browser?\n\nThis cannot be undone. Download a backup first if unsure.')) {
             S.resetAll();
             ui.month = S.currentMonth();
             renderAll();
@@ -1269,13 +1569,23 @@
         }
       }
 
-      /* category chips */
+      /* "make this the main category" link in the multi-category hint */
+      var promote = ev.target.closest('[data-promote]');
+      if (promote) {
+        var promoteId = promote.getAttribute('data-promote');
+        var rest = (ui.form.extraCategoryIds || []).filter(function (id) { return id !== promoteId; });
+        // The old main becomes an ordinary tag so nothing the user picked is lost.
+        if (ui.form.categoryId && ui.form.categoryId !== promoteId) rest.push(ui.form.categoryId);
+        ui.form.categoryId = promoteId;
+        ui.form.extraCategoryIds = rest;
+        buildCategoryChips();
+        return;
+      }
+
+      /* category chips (multi-select) */
       var chip = ev.target.closest('[data-cat]');
       if (chip) {
-        ui.form.categoryId = chip.getAttribute('data-cat');
-        $$('#fCategoryChips .chip').forEach(function (c) {
-          c.setAttribute('aria-checked', c === chip ? 'true' : 'false');
-        });
+        toggleCategory(chip.getAttribute('data-cat'));
         return;
       }
 
@@ -1284,6 +1594,25 @@
       if (sw) {
         $$('#cColors .swatch').forEach(function (s) {
           s.setAttribute('aria-checked', s === sw ? 'true' : 'false');
+        });
+        return;
+      }
+
+      /* income source swatches (own attribute so the two pickers never mix) */
+      var ssw = ev.target.closest('[data-scolor]');
+      if (ssw) {
+        $$('#sColors .swatch').forEach(function (s) {
+          s.setAttribute('aria-checked', s === ssw ? 'true' : 'false');
+        });
+        return;
+      }
+
+      /* income source chips */
+      var srcChip = ev.target.closest('[data-src]');
+      if (srcChip) {
+        ui.incomeForm.sourceId = srcChip.getAttribute('data-src');
+        $$('#iSourceChips .chip').forEach(function (c) {
+          c.setAttribute('aria-checked', c === srcChip ? 'true' : 'false');
         });
         return;
       }
@@ -1317,7 +1646,34 @@
 
     $('#expenseForm').addEventListener('submit', submitExpense);
     $('#categoryForm').addEventListener('submit', submitCategory);
+    $('#incomeForm').addEventListener('submit', submitIncome);
+    $('#sourceForm').addEventListener('submit', submitSource);
     bindVoiceEvents();
+
+    $('#iAmount').addEventListener('input', function () { $('#iAmountError').hidden = true; });
+
+    $('#deleteIncomeBtn').addEventListener('click', function () {
+      var iid = ui.incomeForm.editingId;
+      if (!iid) return;
+      if (window.confirm('Delete this money-in entry? This cannot be undone.')) {
+        S.deleteIncome(iid);
+        closeSheet();
+        renderAll();
+        toast('Money in deleted');
+      }
+    });
+
+    $('#deleteSourceBtn').addEventListener('click', function () {
+      if (!srcEditingId) return;
+      var src = S.incomeSources().filter(function (s) { return s.id === srcEditingId; })[0];
+      if (!src) return;
+      if (!window.confirm('Delete the source "' + src.name + '"?\n\nIts entries are kept and moved to another source.')) return;
+      var res = S.deleteIncomeSource(srcEditingId);
+      if (!res.ok) { toast('You need at least one source'); return; }
+      closeSheet();
+      renderAll();
+      toast(res.moved ? res.moved + ' entry(s) moved to ' + res.fallbackName : 'Source deleted');
+    });
 
     $('#deleteExpenseBtn').addEventListener('click', function () {
       var id = ui.form.editingId;

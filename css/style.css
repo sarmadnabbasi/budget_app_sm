@@ -215,6 +215,38 @@ input, select, textarea { font: inherit; color: inherit; }
 .budget-row { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; color: var(--text-dim); margin-bottom: 7px; }
 .budget-row strong { color: var(--text); font-variant-numeric: tabular-nums; }
 
+/* ── money in / money out ──────────────────────────────────── */
+
+.flow {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  margin-bottom: 4px;
+}
+.flow__col { min-width: 0; }
+.flow__val {
+  font-size: 16px; font-weight: 700; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.flow__val--good { color: var(--good); }
+.flow__val--bad { color: var(--bad); }
+
+/* Income rows reuse the expense row look, without the outer card padding. */
+.income-list { margin-top: 6px; border-top: 1px solid var(--line-soft); }
+.income-list .exp {
+  background: transparent; border-bottom: 0;
+  padding: 9px 0;
+}
+.income-list .exp:hover { background: transparent; }
+.income-list .exp:last-child { border-bottom: 0; }
+.exp__amount--in { color: var(--good); }
+
+/* Inline text button used by the "make this the main one" link. */
+.link-btn {
+  padding: 0; border: 0; background: none;
+  color: var(--accent); font: inherit; font-weight: 650;
+  border-bottom: 1px dashed var(--accent);
+  cursor: pointer;
+}
+
 /* ── category rows ─────────────────────────────────────────── */
 
 .cat-row {
@@ -429,6 +461,10 @@ input, select, textarea { font: inherit; color: inherit; }
 
 .field-error { margin: -8px 0 0; color: var(--bad); font-size: 12.5px; font-weight: 600; }
 
+/* money coming in gets the "good" accent so it never reads as spending */
+.amount-field--in:focus-within { border-color: var(--good); box-shadow: 0 0 0 3px rgba(63, 196, 166, .18); }
+.amount-field--in .amount-field__cur { color: var(--good); }
+
 /* ── voice entry ───────────────────────────────────────────── */
 
 .voice {
@@ -509,6 +545,13 @@ input, select, textarea { font: inherit; color: inherit; }
 }
 .chip[aria-checked="true"] { border-color: var(--chip-color, var(--accent)); background: color-mix(in srgb, var(--chip-color, var(--accent)) 16%, transparent); }
 .chip:active { transform: scale(.97); }
+
+/* The main category owns the money; the others are extra labels. */
+.chip__main {
+  font-size: 10px; line-height: 1;
+  color: var(--chip-color, var(--accent));
+  margin-left: -1px;
+}
 
 /* segmented control */
 .segmented {
