@@ -42,6 +42,12 @@ budget across PC and phone (off by default — see **HOSTING.md**).
   one-off vs. installment split, money in vs. money out with what is left over,
   optional overall monthly budget bar, spending per category with share and
   limit, and a day-grouped list of entries.
+- **Filter what you see** — narrow the entries by **tag/category** or narrow the
+  money-in list by **source**. Filtering only changes which rows are listed; the
+  month totals above stay whole, so nothing ever appears to go missing.
+- **Money in collapses** — the income list starts closed behind a
+  *Show all N entries* button, so the month summary stays short until you want
+  the detail.
 - **History** — 3/6/12-month range switch, total, average per month, highest
   month, money in, a month-by-month bar chart, a category doughnut chart with
   legend, the biggest items (grouped by note) and a jump-to-month list.
@@ -49,7 +55,7 @@ budget across PC and phone (off by default — see **HOSTING.md**).
   amount, a per-month progress strip, and a full payment schedule per plan.
 - **Settings** — 33 currencies, monthly budget, category management, income
   source management, dark/light theme, JSON backup download and restore
-  (replace or merge), and a reset.
+  (replace or merge), **CSV export for spreadsheets**, and a reset.
 - **Voice entry (push to talk)** — in the add-expense sheet, tap the mic and say
   the expense, e.g. *"spent forty five on groceries yesterday"* or *"1200 over 6
   months laptop"*. The form is pre-filled and read back to you, then you tap
@@ -85,6 +91,56 @@ in "where it went". The Home screen instead shows three figures for the month �
 the actual entries. Marking an amount as *repeats every month* records that it is
 regular income such as a salary; it is a label, and nothing is created
 automatically on your behalf.
+
+The entry list on the card is **collapsed by default** behind a *Show all N
+entries* button. Tap it to open the list, tap again (*Hide all N entries*) to
+close it. This keeps the top of the Home screen short — the month's in/out/left
+over is what you usually want at a glance.
+
+## Filtering
+
+Two filters sit on the Home screen, both closed by default:
+
+- **Filter by source** (inside the *Money in* card) — pick Salary, Freelance, or
+  whichever sources actually have money this month. The source rows, the entry
+  list and the **In** figure all narrow to that source.
+- **Filter by tag** (on the *Entries* card) — pick a category and see every entry
+  that carries it, whether it is the **main** category or an extra **tag**. So
+  *Compulsory* finds the electricity bill even though Household owns its money.
+
+While a filter is on, the card title shows how much of the list you are looking
+at (**"1 of 7 · $80.00"**) and a *clear* link puts everything back.
+
+Two deliberate choices here:
+
+- **A filter never changes a total.** The month's spending, the in/out/left-over
+  figures and the charts always cover the whole month. Only the list of rows is
+  narrowed, so filtering can never make it look as if money disappeared.
+- **Filters are never saved.** They reset on reload. A filter left over from last
+  session that quietly hid half your entries would look exactly like data loss,
+  so the app doesn't keep one.
+
+## Exporting to a spreadsheet
+
+Settings → **Export for a spreadsheet (.csv)** writes one file for Excel, Google
+Sheets, Numbers or LibreOffice. It contains every entry with twelve columns:
+type (Expense/Income), date, month, amount, category, also tagged, source, note,
+paid with, installments, monthly share and whether it repeats monthly.
+
+Details that matter in practice:
+
+- Income rows and expense rows are in the same file, distinguished by the *Type*
+  column, so you can pivot the lot in one sheet.
+- Amounts are written as plain numbers (no currency symbol, no thousands
+  separators) so spreadsheets can sum them straight away.
+- Values containing commas or quotes are quoted properly, and a cell that starts
+  with `=`, `+`, `-` or `@` is prefixed with an apostrophe so a note can never be
+  executed as a spreadsheet formula.
+- The file opens with the right characters in Excel (UTF-8 with BOM), so emoji
+  and non-English text don't turn into gibberish.
+- **Exporting only reads.** It never changes, reorders or re-saves your records,
+  and it is not a backup format — use *Download backup (.json)* if you want a
+  file you can restore from.
 
 ## Voice entry
 
@@ -164,7 +220,7 @@ Port 8765 is used by default. If it is busy, either stop the other copy or run:
 | --- | --- |
 | `index.html` | App shell: app bar, 4 view containers, 5 bottom sheets, tab bar, FAB |
 | `css/style.css` | All styling; mobile-first, dark default + light theme, safe-area aware |
-| `js/store.js` | Data layer: persistence, migration, installment math, income, all reports |
+| `js/store.js` | Data layer: persistence, migration, installment math, income, all reports, CSV export |
 | `js/app.js` | UI layer: view rendering, sheets, charts, events, routing, voice wiring |
 | `PROJECT-BRIEF.md` | Standing context for a new chat: constraints, data rules, conventions, verification |
 | `js/voice.js` | Push-to-talk: pure transcript parser + Web Speech API wrapper |
@@ -238,7 +294,13 @@ edited together when adding a JS file. There is no need to re-explain any of it.
   on load and on import, so old exports still restore. A store that predates
   income simply gets the default sources and no income records.
 - **Backups:** Settings → *Download backup (.json)* writes one file containing
-  settings, categories and every expense. Restore offers replace or merge.
+  settings, categories, income sources and every expense and income record.
+  Restore offers replace or merge. *Export for a spreadsheet (.csv)* is a
+  separate, read-only convenience for spreadsheets — it is **not** restorable, so
+  it never replaces the JSON backup.
+- **Filter state is not stored.** The Home screen's source and tag filters live in
+  memory only (`ui.filters` in `js/app.js`) and are never written to
+  `localStorage` or to the sync payload. Every load starts unfiltered.
 
 ## Verified behaviour
 
@@ -265,6 +327,26 @@ Checked in a headless browser on a 390 px phone viewport (and 1280 px desktop):
   chips, In/Out/Left over on Home, editing income, refusing a zero amount,
   adding and deleting an income source while keeping its entries, and that tags
   and income survive a page reload.
+- 51/51 automated data-layer assertions pass for CSV export and backward
+  compatibility: the header is exactly the twelve expected columns; every record
+  appears exactly once; a note containing a comma, a quote or a newline is quoted
+  once and parsed back to the original text (no doubled `""""`); cells beginning
+  with `=`, `+`, `-` or `@` are defused with a leading apostrophe while genuine
+  negative numbers stay numeric; amounts are unquoted plain numbers; the
+  installment *monthly share* is exported alongside the full amount; exporting
+  leaves the stored data and `localStorage` byte-identical; a 12-column row
+  round-trips through a parser to the same values; and a legacy store, a legacy
+  JSON import and a legacy remote merge all still load with the export working.
+- 53/53 automated UI assertions pass in the real app (390 px) for the new
+  controls: the money-in list is collapsed on load with a *Show all 3 entries*
+  button and correct `aria-expanded`, expands to show every entry, and retracts
+  again; the source filter offers only the sources present this month, narrows
+  the source rows, the entry list and the **In** total, and clears back to all;
+  the tag filter offers main *and* tag-only categories, lists only the matching
+  entry, shows `1 of 2` in the title, and leaves the month total untouched
+  ($130 either way); the CSV button exists in Settings and clicking it changes
+  neither the records nor `localStorage`; and after a reload every entry is
+  visible again because filters are not persisted.
 - 60/60 automated data-layer assertions pass, including: installment parts
   always sum to the total (including `0.05` over 3 and `1000` over 7), charges
   only land inside a plan's month window, cash and single card payments stay in
@@ -289,7 +371,8 @@ Checked in a headless browser on a 390 px phone viewport (and 1280 px desktop):
 
 - Recurring monthly bills (rent, subscriptions) auto-created each month.
 - Per-category budget alerts and a month-over-month category comparison.
-- CSV export for spreadsheets.
 - Keyboard-first entry for desktop use (type an amount, Enter to save).
 - Edit an income entry directly from the History view.
 - A savings/goal view built on money-in minus money-out.
+- Filter History by category or source too, and a date-range picker for exports.
+- Search entries by note text.

@@ -87,6 +87,24 @@ Losing a user's money records is the worst possible failure here.
 - Legacy import shapes (`items`, `value`, `cat`, `desc`, `day`, `tags`,
   `credits`, `source`) must keep migrating on load and on import. A store that
   predates income gets default sources and zero incomes; do not invent records.
+- **Filters are UI-only and never persisted.** `ui.filters` in `js/app.js` is
+  in-memory. Do not write it to `localStorage` or to the synced payload: a filter
+  left over from a previous session could silently hide real records and look
+  like data loss. Filters always reset to "all" on reload.
+- **Filtering never changes a total.** A filter narrows only the *listed* rows.
+  The month total, the In/Out/Left-over figures and every chart stay whole. The
+  entry count becomes `n of m · <filtered total>` so the user can see it is a
+  partial view.
+- **The category filter matches the primary OR an extra tag** (`matchesCategoryFilter`).
+  It is a read-only view helper. It must not be confused with the "main owns the
+  money" rule above — never feed a filtered total back into a stored value.
+- **CSV export is read-only.** `exportCSV()` builds a string and returns it; it
+  must never mutate, re-save or re-order the store. Guardrails in it:
+  UTF-8 BOM (Excel), CRLF, RFC-4180 quoting applied **exactly once** at join
+  time, numeric columns emitted verbatim (no quoting, no thousands separators),
+  and a leading apostrophe on any cell starting `= + - @` to defuse spreadsheet
+  formula injection. Escape once — escaping while building *and* at join yields
+  doubled `""""` quotes.
 
 ## Files
 
