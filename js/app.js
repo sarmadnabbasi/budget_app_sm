@@ -13,6 +13,10 @@
     historyRange: 6,
     form: { categoryId: null, extraCategoryIds: [], method: 'cash', editingId: null },
     incomeForm: { sourceId: null, editingId: null },
+    // Entry list filters. 'all' means no filter. These are UI-only state and are
+    // never persisted, so a stale filter can't hide records after a reload.
+    filters: { categoryId: 'all', sourceId: 'all' },
+    incomeExpanded: false,
     sheetOpen: null
   };
 
@@ -138,6 +142,75 @@
 
   /* ── HOME ──────────────────────────────────────────────────── */
 
+  /* ── entry filters ─────────────────────────────────────────── */
+
+  /**
+   * A compact "Filter by …" control. Collapsed by default so the month view
+   * stays uncluttered; when a filter is active the bar stays visible with a
+   * Clear button, so a hidden record can never be a mystery.
+   */
+  function filterBarHtml(kind, label, options, activeId) {
+    var active = activeId !== 'all';
+    var activeName = '';
+    options.forEach(function (o) { if (o.id === activeId) activeName = o.name; });
+
+    var body = '<div class="filter__chips">' +
+      '<button type="button" class="chip chip--sm" role="radio" aria-checked="' + (active ? 'false' : 'true') + '" ' +
+        'data-filter-kind="' + kind + '" data-filter-id="all" style="--chip-color:var(--accent)">All</button>' +
+      options.map(function (o) {
+        var on = o.id === activeId;
+        return '<button type="button" class="chip chip--sm" role="radio" aria-checked="' + (on ? 'true' : 'false') + '" ' +
+          'data-filter-kind="' + kind + '" data-filter-id="' + esc(o.id) + '" ' +
+          'style="--chip-color:' + o.color + '">' +
+          '<span class="chip__dot" style="background:' + hexA(o.color, .22) + '" aria-hidden="true">' + esc(o.emoji) + '</span>' +
+          esc(o.name) + '</button>';
+      }).join('') + '</div>';
+
+    return '<div class="filter' + (active ? ' is-active' : '') + '" id="filter-' + kind + '">' +
+      '<button type="button" class="filter__toggle" data-action="toggle-filter" data-kind="' + kind + '" ' +
+        'aria-expanded="' + (active ? 'true' : 'false') + '">' +
+        '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" ' +
+          'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v6l-4-2v-4z"/></svg>' +
+        '<span>' + (active ? esc(label) + ': ' + esc(activeName) : 'Filter by ' + esc(label)) + '</span>' +
+        (active ? '<span class="filter__clear" data-action="clear-filter" data-kind="' + kind + '">clear</span>' : '') +
+      '</button>' +
+      '<div class="filter__body"' + (active ? '' : ' hidden') + '>' + body + '</div>' +
+    '</div>';
+  }
+
+  /** The source filter shown inside the Money in card. */
+  function incomeSourceFilterHtml() {
+    // Only offer sources that actually appear this month — a filter that can
+    // only ever return nothing is a trap.
+    var seen = {};
+    S.incomeSummary(ui.month).rows.forEach(function (r) { seen[r.sourceId] = true; });
+    var opts = S.incomeSources().filter(function (s) { return seen[s.id]; })
+      .map(function (s) { return { id: s.id, name: s.name, emoji: s.emoji, color: s.color }; });
+    if (opts.length < 2) return '';
+    return filterBarHtml('source', 'source', opts, ui.filters.sourceId);
+  }
+
+  /** The category/tag filter shown above the Entries list. */
+  function categoryFilterHtml() {
+    var seen = {};
+    S.monthSummary(ui.month).rows.forEach(function (r) {
+      var e = r.expense;
+      seen[e.categoryId] = true;
+      (e.extraCategoryIds || []).forEach(function (id) { seen[id] = true; });
+    });
+    var opts = S.categories().filter(function (c) { return seen[c.id]; })
+      .map(function (c) { return { id: c.id, name: c.name, emoji: c.emoji, color: c.color }; });
+    if (opts.length < 2) return '';
+    return filterBarHtml('category', 'tag', opts, ui.filters.categoryId);
+  }
+
+  /** True when an expense belongs to the selected category or carries it as a tag. */
+  function matchesCategoryFilter(expense, categoryId) {
+    if (categoryId === 'all') return true;
+    if (expense.categoryId === categoryId) return true;
+    return (expense.extraCategoryIds || []).indexOf(categoryId) > -1;
+  }
+
   function renderHome() {
     var ym = ui.month;
     var sum = S.monthSummary(ym);
@@ -180,18 +253,29 @@
     /* money in vs money out */
     if (inc.count > 0) {
       var netGood = inc.net >= 0;
+      // Source filter applies to the money-in list only.
+      var srcFilter = ui.filters.sourceId;
+      var incRows = srcFilter === 'all'
+        ? inc.rows
+        : inc.rows.filter(function (r) { return r.sourceId === srcFilter; });
+      var incSources = srcFilter === 'all'
+        ? inc.sources
+        : inc.sources.filter(function (s) { return s.source.id === srcFilter; });
+      var incShown = incRows.reduce(function (a, r) { return a + r.amount; }, 0);
+
       html += '<div class="card"><div class="card__title"><span>Money in</span>' +
         '<span><button type="button" class="monthbar__jump" data-action="add-income">+ add</button></span></div>' +
         '<div class="flow">' +
           '<div class="flow__col"><div class="mini-stat__label">In</div>' +
-            '<div class="flow__val flow__val--good">' + esc(fmt(inc.total)) + '</div></div>' +
+            '<div class="flow__val flow__val--good">' + esc(fmt(srcFilter === 'all' ? inc.total : incShown)) + '</div></div>' +
           '<div class="flow__col"><div class="mini-stat__label">Out</div>' +
             '<div class="flow__val">' + esc(fmt(inc.spent)) + '</div></div>' +
           '<div class="flow__col"><div class="mini-stat__label">' + (netGood ? 'Left over' : 'Overspent') + '</div>' +
             '<div class="flow__val ' + (netGood ? 'flow__val--good' : 'flow__val--bad') + '">' +
             esc(fmt(Math.abs(inc.net))) + '</div></div>' +
         '</div>' +
-        inc.sources.map(function (s) {
+        incomeSourceFilterHtml() +
+        incSources.map(function (s) {
           return '<div class="cat-row" style="padding:9px 0">' +
             '<div class="cat-ico" style="width:32px;height:32px;flex:0 0 32px;font-size:15px;background:' + hexA(s.source.color, .16) + '">' + esc(s.source.emoji) + '</div>' +
             '<div class="cat-main"><div class="cat-main__top">' +
@@ -200,18 +284,29 @@
               '<div class="cat-track"><div class="cat-track__fill" style="width:' + Math.max(4, s.share * 100).toFixed(1) + '%;background:' + s.source.color + '"></div></div>' +
             '</div></div>';
         }).join('') +
-        '<div class="income-list">' + inc.rows.slice(0, 4).map(function (r) {
-          var src = S.incomeSourceById(r.sourceId);
-          return '<button type="button" class="exp" data-action="edit-income" data-id="' + esc(r.id) + '">' +
-            '<span class="cat-ico" style="background:' + hexA(src.color, .16) + ';font-size:16px">' + esc(src.emoji) + '</span>' +
-            '<span class="exp__main">' +
-              '<span class="exp__title">' + esc(r.note || src.name) + '</span>' +
-              '<span class="exp__sub">' + esc(src.name) + ' · ' + esc(S.formatDate(r.date)) +
-                (r.recurring ? ' · monthly' : '') + '</span>' +
-            '</span>' +
-            '<span class="exp__right"><span class="exp__amount exp__amount--in">+' + esc(fmt(r.amount)) + '</span></span>' +
-          '</button>';
-        }).join('') + '</div>' +
+        '<div class="income-list"' + (ui.incomeExpanded ? '' : ' style="display:none"') + '>' +
+          (incRows.length ? incRows.map(function (r) {
+            var src = S.incomeSourceById(r.sourceId);
+            return '<button type="button" class="exp" data-action="edit-income" data-id="' + esc(r.id) + '">' +
+              '<span class="cat-ico" style="background:' + hexA(src.color, .16) + ';font-size:16px">' + esc(src.emoji) + '</span>' +
+              '<span class="exp__main">' +
+                '<span class="exp__title">' + esc(r.note || src.name) + '</span>' +
+                '<span class="exp__sub">' + esc(src.name) + ' · ' + esc(S.formatDate(r.date)) +
+                  (r.recurring ? ' · monthly' : '') + '</span>' +
+              '</span>' +
+              '<span class="exp__right"><span class="exp__amount exp__amount--in">+' + esc(fmt(r.amount)) + '</span></span>' +
+            '</button>';
+          }).join('') : '<p class="filter-empty">Nothing from that source this month.</p>') +
+        '</div>' +
+        (incRows.length > 1
+          ? '<button type="button" class="expand-btn" data-action="toggle-income" aria-expanded="' +
+              (ui.incomeExpanded ? 'true' : 'false') + '">' +
+              '<span>' + (ui.incomeExpanded ? 'Hide' : 'Show') + ' all ' + incRows.length + ' entries</span>' +
+              '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" ' +
+                'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transform:rotate(' +
+                (ui.incomeExpanded ? '180' : '0') + 'deg)"><path d="m6 9 6 6 6-6"/></svg>' +
+            '</button>'
+          : '') +
       '</div>';
     } else {
       html += '<button type="button" class="btn btn--ghost btn--block btn--sm" data-action="add-income">' +
@@ -270,9 +365,18 @@
 
     /* expense list */
     if (sum.rows.length) {
+      // Apply the tag filter. Filtering narrows what is LISTED; the month
+      // totals above stay whole, so a filtered view can never misrepresent
+      // how much was actually spent.
+      var catFilter = ui.filters.categoryId;
+      var shownRows = catFilter === 'all'
+        ? sum.rows
+        : sum.rows.filter(function (r) { return matchesCategoryFilter(r.expense, catFilter); });
+      var shownTotal = shownRows.reduce(function (a, r) { return a + r.charge; }, 0);
+
       var groups = {};
       var order = [];
-      sum.rows.forEach(function (r) {
+      shownRows.forEach(function (r) {
         var key = r.expense.date;
         if (!groups[key]) { groups[key] = []; order.push(key); }
         groups[key].push(r);
@@ -303,8 +407,19 @@
           '<span>' + esc(friendlyDate(key)) + '</span><span>' + esc(fmt(dayTotal)) + '</span>' +
           '</div>' + inner + '</div>';
       }).join('');
-      html += '<div class="card card--flush"><div class="card__title" style="padding:14px 15px 10px;margin:0;border-bottom:1px solid var(--line-soft)">' +
-        '<span>Entries</span><span>' + sum.count + '</span></div>' + listHtml + '</div>';
+
+      var countLabel = catFilter === 'all'
+        ? sum.count
+        : shownRows.length + ' of ' + sum.count + ' · ' + esc(fmt(shownTotal));
+
+      html += '<div class="card card--flush">' +
+        '<div class="card__title" style="padding:14px 15px 10px;margin:0;border-bottom:1px solid var(--line-soft)">' +
+        '<span>Entries</span><span>' + countLabel + '</span></div>' +
+        '<div style="padding:0 15px">' + categoryFilterHtml() + '</div>' +
+        (shownRows.length
+          ? listHtml
+          : '<p class="filter-empty">No entries match that tag this month. <button type="button" class="link-btn" data-action="clear-filter" data-kind="category">Show all</button></p>') +
+        '</div>';
     } else if (!hasAny) {
       html += emptyState('🧾', 'No expenses yet',
         'Tap the + button to add your first expense. Choose a category, and split it into installments if you paid by card.');
@@ -722,9 +837,11 @@
       '</p>' +
       '<div class="set-actions">' +
         '<button type="button" class="btn btn--block" data-action="export">Download backup (.json)</button>' +
+        '<button type="button" class="btn btn--block" data-action="export-csv">Export for a spreadsheet (.csv)</button>' +
         '<button type="button" class="btn btn--block" data-action="import">Restore from backup</button>' +
         '<input type="file" id="importFile" accept="application/json,.json" hidden>' +
       '</div>' +
+      '<p class="field__hint" style="margin:10px 0 0">The JSON backup is the one that restores this app exactly. The CSV holds every expense and money-in entry (with its categories, tags and source) for Excel or Google Sheets.</p>' +
     '</div>';
 
     /* appearance + about */
@@ -1442,6 +1559,29 @@
         }
         if (action === 'new-source') { openSourceSheet(null); return; }
         if (action === 'edit-source') { openSourceSheet(target.getAttribute('data-id')); return; }
+        if (action === 'toggle-income') {
+          ui.incomeExpanded = !ui.incomeExpanded;
+          renderHome();
+          return;
+        }
+        if (action === 'toggle-filter') {
+          // Expand the chip row. Once a filter is chosen the bar stays open.
+          var fk = target.getAttribute('data-kind');
+          var body = $('#filter-' + fk + ' .filter__body');
+          if (body) {
+            var nowHidden = body.hidden;
+            body.hidden = !nowHidden;
+            target.setAttribute('aria-expanded', nowHidden ? 'true' : 'false');
+          }
+          return;
+        }
+        if (action === 'clear-filter') {
+          var ck = target.getAttribute('data-kind');
+          if (ck === 'source') ui.filters.sourceId = 'all';
+          if (ck === 'category') ui.filters.categoryId = 'all';
+          renderHome();
+          return;
+        }
         if (action === 'edit-expense') {
           ev.stopPropagation();
           var id = target.getAttribute('data-id');
@@ -1494,6 +1634,22 @@
           document.body.removeChild(a);
           setTimeout(function () { URL.revokeObjectURL(url); }, 1500);
           toast('Backup downloaded');
+          return;
+        }
+        if (action === 'export-csv') {
+          var st0 = S.stats();
+          if (!st0.expenses && !st0.incomes) { toast('Nothing to export yet'); return; }
+          // A CSV for spreadsheets: read-only, safe to run any time.
+          var csvBlob = new Blob([S.exportCSV()], { type: 'text/csv;charset=utf-8' });
+          var csvUrl = URL.createObjectURL(csvBlob);
+          var csvA = document.createElement('a');
+          csvA.href = csvUrl;
+          csvA.download = 'budget-' + S.todayStr() + '.csv';
+          document.body.appendChild(csvA);
+          csvA.click();
+          document.body.removeChild(csvA);
+          setTimeout(function () { URL.revokeObjectURL(csvUrl); }, 1500);
+          toast('CSV downloaded');
           return;
         }
         if (action === 'import') {
@@ -1614,6 +1770,17 @@
         $$('#iSourceChips .chip').forEach(function (c) {
           c.setAttribute('aria-checked', c === srcChip ? 'true' : 'false');
         });
+        return;
+      }
+
+      /* home entry filters (by tag / by source) */
+      var fchip = ev.target.closest('[data-filter-kind]');
+      if (fchip) {
+        var fkind = fchip.getAttribute('data-filter-kind');
+        var fval = fchip.getAttribute('data-filter-id');
+        if (fkind === 'source') ui.filters.sourceId = fval;
+        if (fkind === 'category') ui.filters.categoryId = fval;
+        renderHome();
         return;
       }
     });

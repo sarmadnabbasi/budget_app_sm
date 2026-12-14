@@ -247,6 +247,57 @@ input, select, textarea { font: inherit; color: inherit; }
   cursor: pointer;
 }
 
+/* ── collapsible "show all" control ────────────────────────── */
+
+.expand-btn {
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  width: 100%; margin-top: 10px; padding: 8px 10px;
+  background: var(--bg-elev-2); border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  color: var(--text-dim); font-size: 12.5px; font-weight: 650;
+  cursor: pointer;
+}
+.expand-btn:hover { color: var(--text); border-color: var(--line); }
+.expand-btn svg { transition: transform .18s ease; flex: 0 0 auto; }
+
+/* ── entry filters ─────────────────────────────────────────── */
+
+.filter { padding: 10px 0 0; }
+
+.filter__toggle {
+  display: flex; align-items: center; gap: 6px;
+  width: 100%; padding: 5px 2px;
+  background: none; border: 0;
+  color: var(--text-mute); font-size: 12px; font-weight: 650;
+  cursor: pointer; text-align: left;
+}
+.filter__toggle svg { flex: 0 0 14px; }
+.filter__toggle span:first-of-type {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.filter.is-active .filter__toggle { color: var(--accent); }
+
+.filter__clear {
+  flex: 0 0 auto;
+  padding: 1px 7px; border-radius: 999px;
+  background: var(--bg-elev-2); border: 1px solid var(--line);
+  color: var(--text-dim); font-size: 11px; font-weight: 700;
+}
+.filter__clear:hover { color: var(--bad); border-color: var(--bad); }
+
+.filter__body { padding: 8px 0 10px; }
+.filter__chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* Compact chip variant for filters — smaller than the form picker. */
+.chip--sm { padding: 5px 10px 5px 7px; font-size: 12px; border-width: 1px; }
+.chip--sm .chip__dot { width: 18px; height: 18px; font-size: 10px; }
+
+.filter-empty {
+  margin: 0; padding: 16px 15px;
+  color: var(--text-mute); font-size: 13px; text-align: center;
+}
+
 /* ── category rows ─────────────────────────────────────────── */
 
 .cat-row {

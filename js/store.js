@@ -1012,6 +1012,112 @@
     }, null, 2);
   }
 
+  /* ── CSV export (spreadsheets) ─────────────────────────────── */
+
+  /**
+   * Quote one CSV field. Beyond the usual comma/quote/newline escaping this
+   * defuses spreadsheet formula injection: a note beginning with = + - @ is
+   * interpreted as a formula by Excel and Google Sheets, so user text is
+   * prefixed with an apostrophe. Plain numbers are never quoted or prefixed,
+   * so amounts stay numeric in the spreadsheet.
+   */
+  function csvField(value) {
+    if (value == null) return '';
+    var s = String(value);
+    if (s === '') return '';
+    if (/^[=+\-@\t\r]/.test(s)) s = "'" + s;
+    if (/[",\r\n]/.test(s)) return '"' + s.replace(/"/g, '""') + '"';
+    return s;
+  }
+
+  /** A numeric CSV field, or empty when the value is not a usable number. */
+  function csvNum(n) {
+    if (n == null || !isFinite(n)) return '';
+    return String(round2(Number(n)));
+  }
+
+  /**
+   * Export every record as one flat CSV table for Excel / Google Sheets.
+   *
+   * Expenses and income share one row shape with a `Type` column so a single
+   * file pivots cleanly. Income rows leave the category columns blank and vice
+   * versa — the two are separate records that must never be summed together.
+   *
+   * Read-only: this function never mutates state and never writes to storage.
+   */
+  function exportCSV() {
+    load();
+
+    var header = [
+      'Type', 'Date', 'Month', 'Amount', 'Category', 'Also tagged',
+      'Source', 'Note', 'Paid with', 'Installments', 'Monthly share', 'Repeats monthly'
+    ];
+
+    var rows = [];
+
+    // Expenses, oldest first — the order a spreadsheet reader expects.
+    // Cells are pushed RAW here; escaping happens exactly once at join time.
+    // Escaping twice would double every quote in the file.
+    state.expenses.slice().sort(function (a, b) {
+      if (a.date === b.date) return String(a.createdAt).localeCompare(String(b.createdAt));
+      return a.date < b.date ? -1 : 1;
+    }).forEach(function (e) {
+      var cat = categoryById(e.categoryId);
+      var tags = (e.extraCategoryIds || []).map(function (id) { return categoryById(id).name; });
+      var monthly = e.months >= 2 ? splitAmount(e.amount, e.months)[0] : e.amount;
+      rows.push([
+        'Expense',
+        e.date,
+        monthOf(e.date),
+        csvNum(e.amount),
+        cat.name,
+        tags.join('; '),
+        '',                                   // Source: expenses have none
+        e.note || '',
+        e.method,
+        e.months >= 2 ? String(e.months) : '',
+        csvNum(monthly),
+        ''
+      ]);
+    });
+
+    // Income, oldest first, same column layout.
+    state.incomes.slice().sort(function (a, b) {
+      if (a.date === b.date) return String(a.createdAt).localeCompare(String(b.createdAt));
+      return a.date < b.date ? -1 : 1;
+    }).forEach(function (r) {
+      var src = incomeSourceById(r.sourceId);
+      rows.push([
+        'Income',
+        r.date,
+        monthOf(r.date),
+        csvNum(r.amount),
+        '',                                   // Category: income has none
+        '',
+        src.name,
+        r.note || '',
+        '',
+        '',
+        csvNum(r.amount),
+        r.recurring ? 'yes' : ''
+      ]);
+    });
+
+    // Columns 3, 9 and 10 are numeric: emit them verbatim so a spreadsheet
+    // treats them as numbers, never as text or a formula.
+    var NUMERIC = { 3: true, 9: true, 10: true };
+
+    var lines = [header.map(csvField).join(',')];
+    rows.forEach(function (r) {
+      lines.push(r.map(function (cell, i) {
+        return NUMERIC[i] ? String(cell == null ? '' : cell) : csvField(cell);
+      }).join(','));
+    });
+
+    // A UTF-8 BOM makes Excel read currency symbols and emoji correctly.
+    return '\ufeff' + lines.join('\r\n') + '\r\n';
+  }
+
   /**
    * Import a previously exported backup. `merge` keeps current records and adds
    * imported ones that are not already present; otherwise the backup replaces
@@ -1334,7 +1440,7 @@
     monthlySeries: monthlySeries, categoryBreakdown: categoryBreakdown, noteBreakdown: noteBreakdown,
     plans: plans, plansActiveSummary: plansActiveSummary,
     // backup
-    exportJSON: exportJSON, importJSON: importJSON, resetAll: resetAll,
+    exportJSON: exportJSON, exportCSV: exportCSV, importJSON: importJSON, resetAll: resetAll,
     // cross-device sync support
     payload: payload, mergeRemote: mergeRemote, adoptRemote: adoptRemote, pruneTombstones: pruneTombstones,
     // change notification for sync
